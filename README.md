@@ -421,6 +421,7 @@ The server expects your BuildShip repo to follow these conventions:
 ```
 nodes/<id>/<version>/{schema,inputs,output,meta}.json  + main.ts
 workflows/<folder>/{schema,meta,nodes,inputs,output,triggers}.json
+workflows/<folder>/triggers/<slug>/{config.json,main.ts}  + any exported MDX files
 flow-id-to-label/<workflowId>.txt
 ```
 
@@ -438,7 +439,7 @@ Each version lives under `nodes/<id>/<version>/` with five files:
 
 ### Workflow conventions
 
-Each workflow lives under `workflows/<folder>/` with six files:
+When you open `workflows/<folder>/`, you'll find six JSON files at the top level.
 
 - `schema.json` — id, name, description, runtime version, node values, variables
 - `meta.json` — git integration version, node ID-to-label mapping
@@ -447,9 +448,28 @@ Each workflow lives under `workflows/<folder>/` with six files:
 - `output.json` — workflow-level output schema
 - `triggers.json` — how the workflow is initiated (REST endpoint, cron, etc.)
 
-Plus `flow-id-to-label/<workflowId>.txt` mapping the workflow ID to a human-readable label. `create_workflow` generates a 20-character workflow ID; the UUIDs used for individual workflow nodes are separate.
+You can find the workflow's label in `flow-id-to-label/<workflowId>.txt`. When you use `create_workflow`, you get a 20-character workflow ID. Each node and trigger has its own UUID.
 
 > Node `id` fields inside `nodes.json` are referenced for execution wiring — never change them. When upgrading a node version in a workflow, verify that inputs/outputs are compatible.
+
+### Editing a trigger
+
+Start with `get_workflow`. You get the six top-level files, including the original entries in `triggers.json`. Your workflow can have an inline REST trigger and a scheduled trigger in its own folder. Check the entry for the trigger you want to change.
+
+| What you see in `triggers.json` | Where to look |
+| --- | --- |
+| A full definition with a type, configuration and script | Read it directly in `triggers.json`. Preserve the exported fields. |
+| An object containing only `id` | Find that ID in `meta.json` under `nodeIdToLabel`. Its value names the folder. For example, if the value is `morning-report`, open `triggers/morning-report/config.json` and `main.ts` in your checkout. |
+
+**Changing when your workflow runs?** To move a daily report to 9 am, set `config.schedule` to `0 9 * * *` in `schema.json` under `nodeValues[triggerId]`. Check `config.timeZone` in the same place. Keep the existing layout and dirty flag when you only change a setting or an input binding.
+
+**Customising a library trigger?** If you add, change or remove part of the library definition, such as its label, fields or handler, use a folder export for the same trigger type and version.
+
+1. Keep your trigger's UUID and its position in `triggers.json`. Leave only `{"id":"<uuid>"}` in that entry. Leave the other triggers as they are.
+2. Make sure `meta.json` maps that ID to the folder name under `nodeIdToLabel`. Check that the ID in `triggers/<slug>/config.json` matches.
+3. In that config file, set `_libRef.isDirty` to the boolean `true`. Preserve the other library fields, the handler in `main.ts` and any exported MDX files. If you built your own trigger without a library reference, leave `_libRef` absent.
+
+**Checking your changes.** Run `validate_deployment` with `{"workflow":{"folder":"sample-report"}}`, replacing `sample-report` with your workflow folder. For a missing folder, check the ID mapping and both files first. If you see a warning about an inline customisation, compare your entry with the folder export before shipping. This check reads your local files. Confirm the deployment and the next scheduled run in BuildShip separately.
 
 ---
 
@@ -462,7 +482,7 @@ Plus `flow-id-to-label/<workflowId>.txt` mapping the workflow ID to a human-read
 | `create_node` | Create and type-check a node transactionally; every file is rolled back if deployment validation fails. |
 | `update_node_file` | Replace one node file, then type-check and validate the complete node; restore the prior file on failure. |
 | `list_workflows` | List workflow folders with id, name, and description. |
-| `get_workflow` | Read all six workflow JSON files for a given folder. |
+| `get_workflow` | Read the six top-level workflow JSON files. [Locate an ID-only trigger](#editing-a-trigger) in your checkout. |
 | `create_workflow` | Create a transactionally validated workflow with a complete REST v2 trigger, fully materialized nodes, one Flow Output node, and its label mapping. |
 | `add_node_to_workflow` | Materialize a complete custom/control node and atomically update `nodes.json`, `meta.json`, and `schema.json`. |
 | `update_workflow_node` | Replace or merge one existing node's `schema.json` `nodeValues` entry — rebind inputs, change a table or filter, fix a payload mapping. Other nodes and the node definition are untouched. |

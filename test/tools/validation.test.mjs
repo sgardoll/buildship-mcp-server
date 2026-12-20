@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,7 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { resetRepoRootCache } from "../../dist/repo.js";
 import { createNode } from "../../dist/tools/nodes.js";
 import { validateDeployment } from "../../dist/tools/validation.js";
-import { createWorkflow } from "../../dist/tools/workflows.js";
+import { createWorkflow, updateWorkflowNode } from "../../dist/tools/workflows.js";
 
 let tempRepo;
 let workflowFolder;
@@ -45,6 +46,42 @@ after(async () => {
   await rm(tempRepo, { recursive: true, force: true });
 });
 
+async function sampleTriggers() {
+  const { folder, triggerId } = await createWorkflow({ name: "Sample report", nodes: [] });
+  const dir = path.join(tempRepo, "workflows", folder);
+  const load = async (name) => JSON.parse(await readFile(path.join(dir, name), "utf8"));
+  const save = (name, value) => writeFile(path.join(dir, name), JSON.stringify(value));
+  const [rest] = await load("triggers.json");
+  const id = randomUUID();
+  const slug = "morning-report";
+  const meta = await load("meta.json");
+  const schema = await load("schema.json");
+  meta.nodeIdToLabel[id] = slug;
+  schema.nodeValues[id] = { "config.schedule": "0 9 * * *", "config.timeZone": "Etc/UTC" };
+  const config = {
+    id,
+    type: "schedule",
+    _libRef: { libNodeRefId: "@buildship/schedule-cron", isDirty: true },
+    config: { type: "object", properties: {} },
+    data: { type: "object", properties: {} },
+    dependencies: {},
+    lifeCycleFunctions: ["onExecution"],
+    meta: { name: "Schedule" },
+  };
+  const base = `triggers/${slug}`;
+  await mkdir(path.join(dir, base), { recursive: true });
+  await save("triggers.json", [rest, { id }]);
+  await save("schema.json", schema);
+  await save("meta.json", meta);
+  await save(`${base}/config.json`, config);
+  await writeFile(
+    path.join(dir, base, "main.ts"),
+    "export default { onExecution: async () => ({}) };",
+  );
+  const validate = () => validateDeployment({ workflow: { folder } });
+  return { dir, id, triggerId, meta, rest, base, schema, config, save, validate };
+}
+
 describe("validate_deployment", () => {
   it("validates a node, workflow, and complete repository", async () => {
     const node = await validateDeployment({ node: { id: "validated-node" } });
@@ -55,6 +92,128 @@ describe("validate_deployment", () => {
     assert.equal(all.valid, true);
     assert.ok(all.checked.includes("node:validated-node@1.0.0"));
     assert.ok(all.checked.includes(`workflow:${workflowFolder}`));
+  });
+
+  it("reads mixed trigger layouts without rewriting the workflow or requiring a library for custom triggers", async () => {
+    const { dir, rest, id, base, config, save, validate } = await sampleTriggers();
+    assert.deepEqual((await validate()).errors, []);
+    delete config._libRef;
+    config.type = "webhook";
+    await save(`${base}/config.json`, config);
+    assert.deepEqual((await validate()).errors, []);
+    assert.deepEqual(JSON.parse(await readFile(path.join(dir, "triggers.json"), "utf8")), [
+      rest,
+      { id },
+    ]);
+  });
+
+  it("warns when a customised library trigger is still inline", async () => {
+    const { rest, id, save, validate } = await sampleTriggers();
+    rest._libRef.isDirty = true;
+    await save("triggers.json", [rest, { id }]);
+    const result = await validate();
+    assert.equal(result.valid, true);
+    assert.match(result.warnings[0].message, /own folder/);
+  });
+
+  it("rejects missing or unsafe folder mappings and inconsistent trigger configs", async () => {
+    const { id, meta, base, config, save, validate } = await sampleTriggers();
+    for (const slug of [undefined, "..", "../elsewhere", "nested/folder", "nested\\folder"]) {
+      await save("meta.json", { ...meta, nodeIdToLabel: { ...meta.nodeIdToLabel, [id]: slug } });
+      assert.match((await validate()).errors[0].message, /nodeIdToLabel/);
+    }
+    await save("meta.json", meta);
+    await save(`${base}/config.json`, { ...config, id: randomUUID() });
+    assert.match((await validate()).errors[0].message, /same ID/);
+    await save(`${base}/config.json`, { ...config, type: undefined });
+    assert.match((await validate()).errors[0].message, /trigger type/);
+    for (const isDirty of [undefined, false, "true"]) {
+      await save(`${base}/config.json`, {
+        ...config,
+        isDirty: true,
+        _libRef: { ...config._libRef, isDirty },
+      });
+      assert.match((await validate()).errors[0].message, /_libRef\.isDirty/);
+    }
+  });
+
+  it("requires the folder handler and config and never fills gaps in partially inline entries", async () => {
+    const { dir, rest, id, base, save, validate } = await sampleTriggers();
+    await save("triggers.json", [rest, { id, type: "schedule" }]);
+    assert.ok((await validate()).errors.some((e) => e.message.includes("onExecution")));
+    await save("triggers.json", [rest, { id }]);
+    await writeFile(path.join(dir, base, "main.ts"), "export default {}");
+    assert.match((await validate()).errors[0].message, /onExecution/);
+    await rm(path.join(dir, base, "main.ts"));
+    assert.match((await validate()).errors[0].message, /main\.ts/);
+    await rm(path.join(dir, base, "config.json"));
+    assert.match((await validate()).errors[0].message, /config\.json/);
+  });
+
+  it("persists valid folder REST overrides and rolls back invalid settings", async () => {
+    const { dir, rest, triggerId, id, meta, schema, save, validate } = await sampleTriggers();
+    const folder = `triggers/${meta.nodeIdToLabel[triggerId]}`;
+    await mkdir(path.join(dir, folder));
+    const { script, ...config } = rest;
+    config._libRef.isDirty = true;
+    config.config.properties.path.default = "/template";
+    config.config.properties.method.default = "GET";
+    await save(`${folder}/config.json`, config);
+    await writeFile(path.join(dir, folder, "main.ts"), script);
+    await save("triggers.json", [{ id: triggerId }, { id }]);
+    schema.nodeValues[triggerId]["config.method"] = "GET";
+    await save("schema.json", schema);
+    const update = (values) =>
+      updateWorkflowNode({ folder: path.basename(dir), nodeId: triggerId, values });
+    const overrides = {
+      "config.path": "/report",
+      "config.method": "POST",
+      "config.requestContentType": "text/plain",
+    };
+    await update(overrides);
+    const saved = await readFile(path.join(dir, "schema.json"), "utf8");
+    assert.deepEqual(JSON.parse(saved).nodeValues[triggerId], {
+      ...schema.nodeValues[triggerId],
+      ...overrides,
+    });
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(dir, folder, "config.json"), "utf8")),
+      config,
+    );
+    for (const [key, value, error] of [
+      ["config.path", "missing-slash", /invalid endpoint/],
+      ["config.method", "INVALID", /method/],
+      ["config.requestContentType", "unknown/type", /requestContentType/],
+      ["config.method", 42, /method/],
+      ["config.requestContentType", null, /missing config value/],
+    ]) {
+      await assert.rejects(update({ [key]: value }), error);
+      assert.equal(await readFile(path.join(dir, "schema.json"), "utf8"), saved);
+    }
+    config.config.properties.method.enum = ["GET"];
+    await save(`${folder}/config.json`, config);
+    assert.match((await validate()).errors[0].message, /method/);
+    delete config.config.properties.method.enum;
+    delete config.config.properties.requestContentType.enum;
+    await save(`${folder}/config.json`, config);
+    assert.deepEqual((await validate()).errors, []);
+    await assert.rejects(update({ "config.method": "INVALID" }), /method/);
+    await assert.rejects(
+      update({ "config.requestContentType": "unknown/type" }),
+      /requestContentType/,
+    );
+  });
+
+  it("still checks defaults on inline REST triggers", async () => {
+    const { dir, triggerId } = await sampleTriggers();
+    await assert.rejects(
+      updateWorkflowNode({
+        folder: path.basename(dir),
+        nodeId: triggerId,
+        values: { "config.method": "GET" },
+      }),
+      /inconsistent .*method.* defaults/,
+    );
   });
 
   it("accepts complete non-HTTP BuildShip triggers", async () => {

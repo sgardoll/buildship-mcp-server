@@ -10,6 +10,7 @@ import {
   safeJoin,
   workflowsDir,
 } from "../repo.js";
+import { REST_SETTING_VALUES } from "../restTrigger.js";
 
 const NODE_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const WORKFLOW_FOLDER_RE = /^[a-z0-9][A-Za-z0-9-]*$/;
@@ -511,6 +512,34 @@ export function flattenWorkflowNodes(rawNodes: unknown[]): unknown[] {
   return flattened;
 }
 
+// Resolve only exact {id} entries. A partial inline definition must still fail
+// the usual checks even if a folder with the same label happens to exist.
+async function readTriggerFolder(dir: string, id: string, slug: unknown): Promise<JsonObject> {
+  if (
+    typeof slug !== "string" ||
+    !slug.trim() ||
+    slug === "." ||
+    slug === ".." ||
+    /[/\\:]/.test(slug)
+  ) {
+    throw new Error("Check meta.nodeIdToLabel for a single trigger folder name.");
+  }
+  const folder = safeJoin(dir, "triggers", slug);
+  const config = await readJson(path.join(folder, "config.json"));
+  if (!isObject(config) || config.id !== id) {
+    throw new Error(`Check that triggers/${slug}/config.json has the same ID as triggers.json.`);
+  }
+  if (typeof config.type !== "string" || !config.type.trim()) {
+    throw new Error(`Restore the trigger type in triggers/${slug}/config.json.`);
+  }
+  if ("_libRef" in config && (!isObject(config._libRef) || config._libRef.isDirty !== true)) {
+    throw new Error(
+      `Set _libRef.isDirty to true in triggers/${slug}/config.json for a customised library trigger.`,
+    );
+  }
+  return { ...config, script: await readText(path.join(folder, "main.ts")) };
+}
+
 async function validateWorkflowAt(root: string, folder: string): Promise<ValidationReport> {
   const target = `workflow:${folder}`;
   const errors: ValidationIssue[] = [];
@@ -537,8 +566,8 @@ async function validateWorkflowAt(root: string, folder: string): Promise<Validat
 
   const ids = new Set<string>();
   const nodeById = new Map<string, JsonObject>();
-  const triggerById = new Map<string, JsonObject>();
-  const restTriggerIds = new Set<string>();
+  const restTriggers = new Map<string, { trigger: JsonObject; fromFolder: boolean }>();
+  const labels = asObject(meta.nodeIdToLabel, `${target}/meta.nodeIdToLabel`, errors);
   const outputs = new Map<string, JsonObject>();
   let outputNodes = 0;
   for (const [index, rawNode] of flattenedNodes.entries()) {
@@ -581,21 +610,39 @@ async function validateWorkflowAt(root: string, folder: string): Promise<Validat
   }
 
   for (const [index, rawTrigger] of triggers.entries()) {
-    const trigger = asObject(rawTrigger, `${target}/triggers.json[${index}]`, errors);
-    const id = typeof trigger.id === "string" ? trigger.id : "";
+    const entry = asObject(rawTrigger, `${target}/triggers.json[${index}]`, errors);
+    const id = typeof entry.id === "string" ? entry.id : "";
     if (!z.string().uuid().safeParse(id).success) {
       errors.push(issue(target, `trigger ${index} must have a UUID id.`));
+      continue;
     } else if (ids.has(id)) {
       errors.push(issue(target, `trigger id \`${id}\` duplicates another node or trigger.`));
-    } else {
-      ids.add(id);
-      triggerById.set(id, trigger);
+      continue;
+    }
+    ids.add(id);
+    const fromFolder = Object.keys(entry).length === 1;
+    let trigger = entry;
+    if (fromFolder) {
+      try {
+        trigger = await readTriggerFolder(dir, id, labels[id]);
+      } catch (error) {
+        errors.push(issue(`${target}/trigger:${id}`, (error as Error).message));
+        continue;
+      }
     }
     const rawLibRef = isObject(trigger._libRef) ? trigger._libRef : {};
+    if (!fromFolder && rawLibRef.isDirty === true) {
+      warnings.push(
+        issue(
+          `${target}/trigger:${id}`,
+          "Check your custom library trigger export. Keep the definition in its own folder and only the ID in triggers.json.",
+        ),
+      );
+    }
     const isRestTrigger =
       trigger.type === "http-v2" || rawLibRef.libNodeRefId === "@buildship/http-v2";
     if (isRestTrigger) {
-      if (id) restTriggerIds.add(id);
+      restTriggers.set(id, { trigger, fromFolder });
       const libRef = asObject(trigger._libRef, `${target}/trigger:${id}._libRef`, errors);
       if (
         trigger.type !== "http-v2" ||
@@ -638,21 +685,26 @@ async function validateWorkflowAt(root: string, folder: string): Promise<Validat
       errors.push(issue(target, `schema.nodeValues references unknown node id \`${valueId}\`.`));
     }
   }
-  for (const [triggerId, trigger] of triggerById) {
-    if (!restTriggerIds.has(triggerId)) continue;
+  for (const [triggerId, { trigger, fromFolder }] of restTriggers) {
     const values = isObject(nodeValues[triggerId]) ? nodeValues[triggerId] : {};
     const config = isObject(trigger.config) ? trigger.config : {};
     const properties = isObject(config.properties) ? config.properties : {};
-    for (const key of ["path", "method", "requestContentType"]) {
+    for (const key of ["path", "method", "requestContentType"] as const) {
       if (!(`config.${key}` in values)) {
         errors.push(issue(target, `REST trigger ${triggerId} is missing config value \`${key}\`.`));
+        continue;
       }
       const property = isObject(properties[key]) ? properties[key] : {};
-      if (
-        `config.${key}` in values &&
-        property.default !== undefined &&
-        values[`config.${key}`] !== property.default
-      ) {
+      const bound = values[`config.${key}`];
+      // Folder exports keep library defaults separate from the workflow's settings.
+      if (fromFolder && key !== "path") {
+        const allowed = Array.isArray(property.enum) ? property.enum : REST_SETTING_VALUES[key];
+        if (typeof bound !== "string" || !allowed.includes(bound)) {
+          errors.push(
+            issue(target, `REST trigger ${triggerId} has an unsupported \`${key}\` value.`),
+          );
+        }
+      } else if (!fromFolder && property.default !== undefined && bound !== property.default) {
         errors.push(
           issue(target, `REST trigger ${triggerId} has inconsistent \`${key}\` defaults.`),
         );
@@ -697,7 +749,6 @@ async function validateWorkflowAt(root: string, folder: string): Promise<Validat
     }
   }
 
-  const labels = asObject(meta.nodeIdToLabel, `${target}/meta.nodeIdToLabel`, errors);
   for (const labelId of Object.keys(labels)) {
     if (!ids.has(labelId)) {
       errors.push(issue(target, `meta.nodeIdToLabel references unknown id \`${labelId}\`.`));

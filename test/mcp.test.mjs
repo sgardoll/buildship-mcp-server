@@ -54,6 +54,12 @@ describe("MCP stdio protocol", { timeout: 30_000 }, () => {
     assert.deepEqual(second.tools, tools);
     assert.equal(tools.length, 15);
     assert.equal(new Set(tools.map((tool) => tool.name)).size, tools.length);
+    for (const name of ["get_workflow", "create_workflow"]) {
+      const { description } = tools.find((tool) => tool.name === name);
+      assert.match(description, /nodeIdToLabel/);
+      assert.match(description, /_libRef\.isDirty=true/);
+      assert.match(description, /nodeValues/);
+    }
     const readers = new Set([
       "check_for_updates",
       "list_nodes",
