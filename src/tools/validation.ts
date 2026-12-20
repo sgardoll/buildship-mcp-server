@@ -10,6 +10,7 @@ import {
   safeJoin,
   workflowsDir,
 } from "../repo.js";
+import { REST_SETTING_VALUES } from "../restTrigger.js";
 
 const NODE_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const WORKFLOW_FOLDER_RE = /^[a-z0-9][A-Za-z0-9-]*$/;
@@ -688,18 +689,22 @@ async function validateWorkflowAt(root: string, folder: string): Promise<Validat
     const values = isObject(nodeValues[triggerId]) ? nodeValues[triggerId] : {};
     const config = isObject(trigger.config) ? trigger.config : {};
     const properties = isObject(config.properties) ? config.properties : {};
-    for (const key of ["path", "method", "requestContentType"]) {
+    for (const key of ["path", "method", "requestContentType"] as const) {
       if (!(`config.${key}` in values)) {
         errors.push(issue(target, `REST trigger ${triggerId} is missing config value \`${key}\`.`));
+        continue;
       }
       const property = isObject(properties[key]) ? properties[key] : {};
-      // A folder export may retain the library's example path as its default.
-      if (
-        !(fromFolder && key === "path") &&
-        `config.${key}` in values &&
-        property.default !== undefined &&
-        values[`config.${key}`] !== property.default
-      ) {
+      const bound = values[`config.${key}`];
+      // Folder exports keep library defaults separate from the workflow's settings.
+      if (fromFolder && key !== "path") {
+        const allowed = Array.isArray(property.enum) ? property.enum : REST_SETTING_VALUES[key];
+        if (typeof bound !== "string" || !allowed.includes(bound)) {
+          errors.push(
+            issue(target, `REST trigger ${triggerId} has an unsupported \`${key}\` value.`),
+          );
+        }
+      } else if (!fromFolder && property.default !== undefined && bound !== property.default) {
         errors.push(
           issue(target, `REST trigger ${triggerId} has inconsistent \`${key}\` defaults.`),
         );

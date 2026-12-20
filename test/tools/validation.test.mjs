@@ -7,7 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { resetRepoRootCache } from "../../dist/repo.js";
 import { createNode } from "../../dist/tools/nodes.js";
 import { validateDeployment } from "../../dist/tools/validation.js";
-import { createWorkflow } from "../../dist/tools/workflows.js";
+import { createWorkflow, updateWorkflowNode } from "../../dist/tools/workflows.js";
 
 let tempRepo;
 let workflowFolder;
@@ -150,20 +150,70 @@ describe("validate_deployment", () => {
     assert.match((await validate()).errors[0].message, /config\.json/);
   });
 
-  it("uses bound REST values in folder exports and still checks the endpoint", async () => {
+  it("persists valid folder REST overrides and rolls back invalid settings", async () => {
     const { dir, rest, triggerId, id, meta, schema, save, validate } = await sampleTriggers();
     const folder = `triggers/${meta.nodeIdToLabel[triggerId]}`;
     await mkdir(path.join(dir, folder));
     const { script, ...config } = rest;
     config._libRef.isDirty = true;
     config.config.properties.path.default = "/template";
+    config.config.properties.method.default = "GET";
     await save(`${folder}/config.json`, config);
     await writeFile(path.join(dir, folder, "main.ts"), script);
     await save("triggers.json", [{ id: triggerId }, { id }]);
-    assert.deepEqual((await validate()).errors, []);
-    schema.nodeValues[triggerId]["config.path"] = "missing-slash";
+    schema.nodeValues[triggerId]["config.method"] = "GET";
     await save("schema.json", schema);
-    assert.match((await validate()).errors[0].message, /invalid endpoint/);
+    const update = (values) =>
+      updateWorkflowNode({ folder: path.basename(dir), nodeId: triggerId, values });
+    const overrides = {
+      "config.path": "/report",
+      "config.method": "POST",
+      "config.requestContentType": "text/plain",
+    };
+    await update(overrides);
+    const saved = await readFile(path.join(dir, "schema.json"), "utf8");
+    assert.deepEqual(JSON.parse(saved).nodeValues[triggerId], {
+      ...schema.nodeValues[triggerId],
+      ...overrides,
+    });
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(dir, folder, "config.json"), "utf8")),
+      config,
+    );
+    for (const [key, value, error] of [
+      ["config.path", "missing-slash", /invalid endpoint/],
+      ["config.method", "INVALID", /method/],
+      ["config.requestContentType", "unknown/type", /requestContentType/],
+      ["config.method", 42, /method/],
+      ["config.requestContentType", null, /missing config value/],
+    ]) {
+      await assert.rejects(update({ [key]: value }), error);
+      assert.equal(await readFile(path.join(dir, "schema.json"), "utf8"), saved);
+    }
+    config.config.properties.method.enum = ["GET"];
+    await save(`${folder}/config.json`, config);
+    assert.match((await validate()).errors[0].message, /method/);
+    delete config.config.properties.method.enum;
+    delete config.config.properties.requestContentType.enum;
+    await save(`${folder}/config.json`, config);
+    assert.deepEqual((await validate()).errors, []);
+    await assert.rejects(update({ "config.method": "INVALID" }), /method/);
+    await assert.rejects(
+      update({ "config.requestContentType": "unknown/type" }),
+      /requestContentType/,
+    );
+  });
+
+  it("still checks defaults on inline REST triggers", async () => {
+    const { dir, triggerId } = await sampleTriggers();
+    await assert.rejects(
+      updateWorkflowNode({
+        folder: path.basename(dir),
+        nodeId: triggerId,
+        values: { "config.method": "GET" },
+      }),
+      /inconsistent .*method.* defaults/,
+    );
   });
 
   it("accepts complete non-HTTP BuildShip triggers", async () => {

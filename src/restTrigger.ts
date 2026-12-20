@@ -13,6 +13,10 @@ const CONTENT_TYPE_OPTIONS = [
   { label: "Form (application/x-www-form-urlencoded)", value: "application/x-www-form-urlencoded" },
   { label: "Text (text/plain)", value: "text/plain" },
 ];
+export const REST_SETTING_VALUES = {
+  method: METHOD_OPTIONS.map(({ value }) => value),
+  requestContentType: CONTENT_TYPE_OPTIONS.map(({ value }) => value),
+};
 const STATUS_OPTIONS = [
   ["OK (200)", "200"],
   ["Created (201)", "201"],
