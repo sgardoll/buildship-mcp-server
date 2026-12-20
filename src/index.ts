@@ -60,6 +60,9 @@ const LOCAL_MUTATION: ToolAnnotations = {
   openWorldHint: false,
 };
 
+const TRIGGER_GUIDANCE =
+  " You can mix inline and ID-only triggers. For an ID-only entry, use meta.nodeIdToLabel[id] to find triggers/<slug>/config.json and main.ts in your checkout. When customising a library definition, keep only {id} in triggers.json and set _libRef.isDirty=true in the folder's config.json. For binding-only changes, edit schema.nodeValues[id] and keep the layout.";
+
 const TOOLS: ToolDef[] = [
   {
     name: "check_for_updates",
@@ -111,7 +114,8 @@ const TOOLS: ToolDef[] = [
   {
     name: "get_workflow",
     description:
-      "Read a workflow's schema.json, meta.json, nodes.json, inputs.json, output.json, and triggers.json by folder name.",
+      "Read your workflow's six top-level JSON files by folder name (schema, meta, nodes, inputs, output and triggers)." +
+      TRIGGER_GUIDANCE,
     schema: GetWorkflowSchema,
     annotations: READ_ONLY,
     handler: getWorkflow,
@@ -119,7 +123,8 @@ const TOOLS: ToolDef[] = [
   {
     name: "create_workflow",
     description:
-      "Create a workflow with local structural and TypeScript preflight checks. Embeds custom/control node definitions, a REST v2 trigger, and one Flow Output node; restores prior files if validation fails. Does not deploy or verify BuildShip runtime acceptance.",
+      "Create a workflow with embedded nodes, a REST v2 trigger and one Flow Output. If local structural or TypeScript checks fail, your prior files are restored. Deployment is separate." +
+      TRIGGER_GUIDANCE,
     schema: CreateWorkflowSchema,
     annotations: LOCAL_MUTATION,
     handler: createWorkflow,
@@ -165,7 +170,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "validate_deployment",
     description:
-      "Run local deployment preflight for a node, workflow, or the complete repository: required files, JSON/schema checks, main.ts type-checking, references, bindings, and trigger/node serialization. Does not verify dependency availability, deployment, or runtime behavior in BuildShip.",
+      "Check your node, workflow or repository locally for required files, JSON schemas, node TypeScript, references, bindings and inline or folder-based triggers. Check dependencies, deployment and runtime behaviour separately in BuildShip.",
     schema: ValidateDeploymentSchema,
     annotations: READ_ONLY,
     handler: validateDeployment,
