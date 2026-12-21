@@ -47,7 +47,7 @@ import { SERVER_VERSION } from "./version.js";
 interface ToolDef {
   name: string;
   description: string;
-  schema: z.ZodTypeAny;
+  schema: z.ZodType;
   annotations: ToolAnnotations;
   handler: (input: unknown) => Promise<unknown>;
 }
@@ -255,7 +255,7 @@ async function main() {
     } catch (err) {
       const message =
         err instanceof ZodError
-          ? `Invalid input for ${tool.name}: ${err.errors.map((e) => `${e.path.join(".") || "(root)"}: ${e.message}`).join("; ")}`
+          ? `Invalid input for ${tool.name}: ${err.issues.map((e) => `${e.path.join(".") || "(root)"}: ${e.message}`).join("; ")}`
           : err instanceof Error
             ? err.message
             : String(err);

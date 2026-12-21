@@ -100,13 +100,13 @@ const WorkflowNodeSchema = z
   .superRefine((node, ctx) => {
     if (!node.nodeId && !node.definition) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "A workflow node requires either `nodeId` or a complete `definition`.",
       });
     }
     if (node.type !== "script" && node.nodeId) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message:
           "`nodeId` can only materialize a custom script node; use `definition` for control nodes.",
       });
@@ -142,7 +142,7 @@ export const CreateWorkflowSchema = z.object({
         .enum(["application/json", "application/x-www-form-urlencoded", "text/plain"])
         .default("application/json"),
     })
-    .default({}),
+    .prefault({}),
   nodes: z.array(WorkflowNodeSchema).default([]),
   inputs: z.record(z.string(), z.unknown()).default({}),
   output: z
