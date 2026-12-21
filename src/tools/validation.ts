@@ -864,7 +864,7 @@ export const ValidateDeploymentSchema = z
       Number(Boolean(value.node)) + Number(Boolean(value.workflow)) + Number(value.all);
     if (targets !== 1) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Specify exactly one of `node`, `workflow`, or `all: true`.",
       });
     }

@@ -44,7 +44,7 @@ export const NodeInputPropertySchema = z
     sensitive: z.boolean().optional(),
     index: z.number().optional(),
   })
-  .passthrough();
+  .loose();
 
 export const CreateNodeInputSchema = z
   .object({
@@ -69,7 +69,7 @@ export const CreateNodeInputSchema = z
         properties: z.record(z.string(), z.unknown()).default({}),
       })
       .partial()
-      .passthrough()
+      .loose()
       .default({}),
     mainTs: z.string().optional(),
     overwrite: z.boolean().default(false),
@@ -78,7 +78,7 @@ export const CreateNodeInputSchema = z
     for (const required of input.required) {
       if (!(required in input.inputs)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["required"],
           message: `required input \`${required}\` is not defined in inputs`,
         });

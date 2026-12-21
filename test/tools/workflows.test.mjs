@@ -239,7 +239,7 @@ describe("Workflow tools — semantic validation and rollback", () => {
         folderName: "library-node-X1Y2",
         nodes: [{ type: "library", nodeId: "greet-user" }],
       }),
-      /Invalid enum value/,
+      /Invalid option/,
     );
   });
 
